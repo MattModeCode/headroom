@@ -1,19 +1,23 @@
-import AppKit
-import Security
-import WebKit
+import Foundation
+import SQLite3
 
-/// Gemini: the query behind gemini.google.com/usage, sent with the session from this app's own sign-in window.
+/// Gemini: the query behind gemini.google.com/usage, sent with the Google session of the browser you already use.
 /// The query is undocumented and was identified by CodexBar (MIT, github.com/steipete/CodexBar).
 enum GeminiWeb {
+    /// Tries each signed-in session, most recently used first, until one reports limits.
     static func read() async throws -> Reading {
-        guard let cookies = GeminiSession.load() else { throw UsageError.signInNeeded }
-        return try await read(cookies: cookies)
+        var failure = UsageError.signInNeeded
+        for cookies in BrowserSessions.google() {
+            do { return try await read(cookies: cookies) }
+            catch UsageError.signInNeeded { continue }
+            catch let error as UsageError { failure = error }
+        }
+        throw failure
     }
 
-    /// Google rotates session cookies, so whatever comes back replaces what was saved.
-    static func read(cookies: [HTTPCookie]) async throws -> Reading {
+    private static func read(cookies: String) async throws -> Reading {
         let configuration = URLSessionConfiguration.ephemeral
-        cookies.forEach { configuration.httpCookieStorage?.setCookie($0) }
+        configuration.httpCookieStorage = nil // The browser owns the session: send it, never store or change it.
         let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
@@ -25,6 +29,7 @@ enum GeminiWeb {
             + variables.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
         var request = URLRequest(url: url.url!, timeoutInterval: 20)
         request.setValue("https://gemini.google.com/usage", forHTTPHeaderField: "Referer")
+        request.setValue(cookies, forHTTPHeaderField: "Cookie")
 
         guard let (data, response) = try? await session.data(for: request) else {
             throw UsageError.message("Couldn't reach Gemini")
@@ -34,9 +39,7 @@ enum GeminiWeb {
         case 300..<400, 401, 403: throw UsageError.signInNeeded
         case let code: throw UsageError.message("Gemini returned an error (\(code))")
         }
-        let limits = try parse(data)
-        if let rotated = configuration.httpCookieStorage?.cookies { GeminiSession.save(rotated) }
-        return Reading(limits: limits, asOf: .now)
+        return Reading(limits: try parse(data), asOf: .now)
     }
 
     static func parse(_ data: Data) throws -> [Limit] {
@@ -73,93 +76,54 @@ enum GeminiWeb {
     }
 }
 
-/// The Google session, kept in the login keychain.
-enum GeminiSession {
-    private static var item: [CFString: Any] { [
-        kSecClass: kSecClassGenericPassword, kSecAttrService: "Headroom", kSecAttrAccount: "gemini-session",
-    ] }
-
-    static func load() -> [HTTPCookie]? {
-        var result: CFTypeRef?
-        let query = item.merging([kSecReturnData: true]) { $1 }
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data,
-              let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [[String: Any]]
-        else { return nil }
-        return list.compactMap { properties in
-            HTTPCookie(properties: Dictionary(uniqueKeysWithValues: properties.map { (HTTPCookiePropertyKey($0), $1) }))
-        }
-    }
-
-    static func save(_ cookies: [HTTPCookie]) {
-        let list = cookies.map { cookie in
-            var properties: [String: Any] = [
-                "Name": cookie.name, "Value": cookie.value, "Domain": cookie.domain, "Path": cookie.path,
-            ]
-            if cookie.isSecure { properties["Secure"] = "TRUE" }
-            if let expires = cookie.expiresDate { properties["Expires"] = expires }
-            return properties
-        }
-        guard let data = try? PropertyListSerialization.data(fromPropertyList: list, format: .binary, options: 0) else { return }
-        let status = SecItemUpdate(item as CFDictionary, [kSecValueData: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            SecItemAdd(item.merging([kSecValueData: data]) { $1 } as CFDictionary, nil)
-        }
-    }
-
-    static func clear() { SecItemDelete(item as CFDictionary) }
-}
-
-/// A one-time Google sign-in. The window's browser data lives in memory and goes away with it.
-@MainActor
-final class GeminiSignIn: NSObject, WKNavigationDelegate, NSWindowDelegate {
-    private static var current: GeminiSignIn?
-    private let window: NSWindow
-    private let web: WKWebView
-    private let onSuccess: () -> Void
-
-    static func show(onSuccess: @escaping () -> Void) {
-        let signIn = current ?? GeminiSignIn(onSuccess: onSuccess)
-        current = signIn
-        NSApp.activate()
-        signIn.window.makeKeyAndOrderFront(nil)
-    }
-
-    private init(onSuccess: @escaping () -> Void) {
-        self.onSuccess = onSuccess
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
-        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 680), configuration: configuration)
-        window = NSWindow(contentRect: web.frame, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        super.init()
-        window.contentView = web
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.center()
-        web.navigationDelegate = self
-        web.load(URLRequest(url: URL(string: "https://accounts.google.com/ServiceLogin?continue=https://gemini.google.com/usage")!))
-    }
-
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        window.title = webView.url?.host() ?? "Sign in" // Shows whose page is asking for the password.
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView.url?.host() == "gemini.google.com" else { return }
-        Task {
-            let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-                .filter { [".google.com", "google.com", "gemini.google.com", ".gemini.google.com"].contains($0.domain) }
-            do {
-                _ = try await GeminiWeb.read(cookies: cookies)
-                window.close()
-                onSuccess()
-            } catch UsageError.signInNeeded {
-                // Still signed out: leave the window open.
-            } catch {
-                window.title = error.localizedDescription
+/// Google sessions from Zen and Firefox, which keep cookies in a plain SQLite file.
+enum BrowserSessions {
+    static func google() -> [String] {
+        let support = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
+        return ["zen", "Firefox"]
+            .flatMap { browser in
+                let profiles = support.appending(path: "\(browser)/Profiles")
+                return (try? FileManager.default.contentsOfDirectory(at: profiles, includingPropertiesForKeys: nil)) ?? []
             }
-        }
+            .flatMap { sessions(in: $0.appending(path: "cookies.sqlite")) }
+            .sorted { $0.lastUsed > $1.lastUsed }
+            .map(\.cookies)
     }
 
-    func windowWillClose(_ notification: Notification) { Self.current = nil }
+    /// One session per container tab, as each can be signed in to a different account.
+    static func sessions(in database: URL) -> [(cookies: String, lastUsed: Int64)] {
+        // The browser locks this file while it runs, so read a private copy (a free clone on APFS) and delete it.
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appending(path: "headroom-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: folder) }
+        let copy = folder.appending(path: "cookies.sqlite")
+        do {
+            try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try files.copyItem(at: database, to: copy)
+        } catch { return [] }
+        // Recent changes sit in the write-ahead log. It is absent after a clean quit.
+        try? files.copyItem(atPath: database.path + "-wal", toPath: copy.path + "-wal")
+
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(copy.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return [] }
+        let query = """
+            SELECT originAttributes, name, value, lastAccessed FROM moz_cookies
+            WHERE host IN ('.google.com', 'gemini.google.com', '.gemini.google.com')
+            AND path = '/' AND originAttributes NOT LIKE '%partitionKey%'
+            """
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { return [] }
+
+        var containers: [String: [(name: String, value: String, used: Int64)]] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let text = (0..<3).map { sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? "" }
+            containers[text[0], default: []].append((text[1], text[2], sqlite3_column_int64(statement, 3)))
+        }
+        return containers.values.compactMap { cookies in
+            guard let login = cookies.first(where: { $0.name == "__Secure-1PSID" }) else { return nil }
+            return (cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; "), login.used)
+        }
+    }
 }
