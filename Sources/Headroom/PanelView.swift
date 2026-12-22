@@ -2,14 +2,13 @@ import SwiftUI
 
 struct PanelView: View {
     let store: Store
-    var signIn: () -> Void = {}
 
     var body: some View {
         TimelineView(.everyMinute) { _ in
             let now = Date.now
             VStack(spacing: 0) {
                 ForEach(Provider.allCases, id: \.self) { provider in
-                    ProviderView(store: store, provider: provider, now: now, signIn: signIn)
+                    ProviderView(store: store, provider: provider, now: now)
                     Divider()
                 }
                 footer(now)
@@ -40,7 +39,6 @@ private struct ProviderView: View {
     let store: Store
     let provider: Provider
     let now: Date
-    let signIn: () -> Void
 
     private var status: Status { store.statuses[provider] ?? Status() }
     private var isPinned: Bool { store.pinned == provider }
@@ -66,23 +64,19 @@ private struct ProviderView: View {
                 Spacer()
                 if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
                 if provider == .gemini, status.error == .signInNeeded {
-                    Button("Sign in", action: signIn).controlSize(.small)
+                    Button("Sign in") { NSWorkspace.shared.open(URL(string: "https://gemini.google.com/usage")!) }
+                        .controlSize(.small)
                 }
             }
             ForEach(status.reading?.limits ?? [], id: \.name) { LimitRow(limit: $0, now: now) }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .contextMenu {
-            if provider == .gemini, status.error != .signInNeeded {
-                Button("Sign out of Gemini") { store.signOutOfGemini() }
-            }
-        }
     }
 
     private var note: String? {
         guard let reading = status.reading else {
-            return status.error == .signInNeeded ? nil : status.error?.localizedDescription ?? "Loading…"
+            return status.error?.localizedDescription ?? "Loading…"
         }
         let age = now.timeIntervalSince(reading.asOf)
         let asOf = "as of \(shortDuration(age)) ago"

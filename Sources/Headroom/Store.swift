@@ -37,9 +37,4 @@ final class Store {
             }
         }
     }
-
-    func signOutOfGemini() {
-        GeminiSession.clear()
-        statuses[.gemini] = Status(error: .signInNeeded)
-    }
 }

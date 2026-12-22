@@ -48,7 +48,7 @@ enum UsageError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .signInNeeded: "Not signed in"
+        case .signInNeeded: "Use Zen or Firefox"
         case .message(let text): text
         }
     }

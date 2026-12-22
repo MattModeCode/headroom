@@ -18,9 +18,9 @@ mv build/Headroom.app /Applications/
 open /Applications/Headroom.app
 ```
 
-To start it when you log in, add it under System Settings > General > Login Items.
+Headroom adds itself to your login items the first time it runs from an Applications folder. To stop that, turn it off under System Settings > General > Login Items.
 
-The build is signed ad hoc by default. Set `SIGN_IDENTITY` to a certificate name so the keychain recognizes the app after you rebuild it.
+The build is signed ad hoc by default. Set `SIGN_IDENTITY` to sign it with a certificate instead.
 
 ## Where the numbers come from
 
@@ -29,17 +29,21 @@ The build is signed ad hoc by default. Set `SIGN_IDENTITY` to a certificate name
 | ChatGPT | Codex's session logs in `~/.codex/sessions` | Codex, used on this Mac |
 | Claude | `claude -p /usage` | Claude Code, signed in |
 | Antigravity | `agy usage --json` | Antigravity CLI, signed in |
-| Gemini | The query behind gemini.google.com/usage | Signing in to Google from the panel |
+| Gemini | The query behind gemini.google.com/usage | Being signed in to Gemini in Zen or Firefox |
 
 Good to know:
 
 - ChatGPT shows Codex limits, not message caps in regular chats. The number only updates when Codex runs on this Mac.
 - Claude shows the 5-hour and all-models weekly limits, not limits for a single model.
-- Gemini uses an undocumented query that Google can change at any time. Reading limits from a signed-in account has not been tested yet.
+- Gemini uses an undocumented query that Google can change at any time.
+- If Gemini says to sign in, open gemini.google.com in Zen or Firefox once. Chrome and Safari are not supported.
+- With several Google sessions, Gemini shows the most recently used one that works, and that session's default account.
 
 ## Privacy
 
-There is no analytics and no server. Headroom never reads your Claude, Codex or Antigravity sign-ins. Your Google session is stored in your login keychain and sent only to gemini.google.com. Right-click Gemini in the panel to sign out.
+There is no analytics and no server. Headroom never reads your Claude, Codex or Antigravity sign-ins.
+
+For Gemini, it reads the Google cookies from your Zen or Firefox profile at each refresh and sends them only to gemini.google.com. Because the browser locks its cookie file, Headroom makes a private temporary copy and deletes it right after reading. It never saves or changes your session.
 
 ## Resource use
 

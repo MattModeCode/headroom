@@ -1,3 +1,4 @@
+import SQLite3
 import SwiftUI
 import XCTest
 @testable import Headroom
@@ -95,6 +96,26 @@ final class HeadroomTests: XCTestCase {
         XCTAssertThrowsError(try GeminiWeb.parse(Data("[]".utf8))) { XCTAssertNotEqual($0 as? UsageError, .signInNeeded) }
     }
 
+    func testBrowserSessionsAreSplitByContainer() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE moz_cookies (originAttributes TEXT, name TEXT, value TEXT, host TEXT, path TEXT, lastAccessed INTEGER);
+            INSERT INTO moz_cookies VALUES
+            ('', '__Secure-1PSID', 'old', '.google.com', '/', 1),
+            ('^userContextId=1', '__Secure-1PSID', 'new', '.google.com', '/', 9),
+            ('^userContextId=1', 'NID', 'n', '.google.com', '/', 2),
+            ('^userContextId=1', 'other', 'x', '.example.com', '/', 9),
+            ('^userContextId=2', 'NID', 'signed-out', '.google.com', '/', 10);
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let sessions = BrowserSessions.sessions(in: file).sorted { $0.lastUsed > $1.lastUsed }
+        XCTAssertEqual(sessions.map(\.cookies), ["__Secure-1PSID=new; NID=n", "__Secure-1PSID=old"])
+        XCTAssertTrue(BrowserSessions.sessions(in: file.appending(path: "missing")).isEmpty)
+    }
+
     func testDurations() {
         XCTAssertEqual([45 * 60, 13440, 421_200, -5].map { shortDuration($0) }, ["45m", "3h 44m", "4d 21h", "0m"])
     }
@@ -102,7 +123,7 @@ final class HeadroomTests: XCTestCase {
     /// Reads the real sources on this Mac: HEADROOM_LIVE=1 swift test --filter testLive
     func testLiveSources() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["HEADROOM_LIVE"] != nil)
-        for provider in [Provider.chatgpt, .claude, .antigravity] {
+        for provider in Provider.allCases {
             let reading = try await provider.fetch()
             print(provider.name, reading.limits.map { "\($0.name) \($0.left(at: .now))% resets \($0.resetsAt?.description ?? "?")" }, "as of", reading.asOf)
             XCTAssertFalse(reading.limits.isEmpty)

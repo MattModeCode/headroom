@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -13,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         item.button?.imagePosition = .imageLeading
         popover.behavior = .transient
         popover.delegate = self
-        installEditMenu()
+        startAtLogin()
         updateItem()
         Task {
             while true {
@@ -43,11 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func togglePanel() {
         guard !popover.isShown, let button = item.button else { return popover.performClose(nil) }
         store.refresh(olderThan: 60)
-        let panel = PanelView(store: store) { [weak self] in
-            self?.popover.performClose(nil)
-            GeminiSignIn.show { self?.store.refresh(olderThan: 0) }
-        }
-        let host = NSHostingController(rootView: panel)
+        let host = NSHostingController(rootView: PanelView(store: store))
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -57,19 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The panel only exists while it is open.
     func popoverDidClose(_ notification: Notification) { popover.contentViewController = nil }
 
-    /// Without an Edit menu, Command-V does nothing in the sign-in window.
-    private func installEditMenu() {
-        let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
-        let main = NSMenu()
-        main.addItem(NSMenuItem())
-        let holder = NSMenuItem()
-        holder.submenu = edit
-        main.addItem(holder)
-        NSApp.mainMenu = main
+    /// Added once, on the first launch from an Applications folder, so turning it off in System Settings sticks.
+    private func startAtLogin() {
+        guard Bundle.main.bundlePath.contains("/Applications/"), !UserDefaults.standard.bool(forKey: "addedToLogin"),
+              (try? SMAppService.mainApp.register()) != nil else { return }
+        UserDefaults.standard.set(true, forKey: "addedToLogin")
     }
 }
 
